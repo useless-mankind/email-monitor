@@ -125,7 +125,7 @@ class EmailFilter:
 
     def __init__(self, config: dict, my_email: str = ""):
         filter_cfg = config.get("filter", {})
-        self.keywords = [kw.lower() for kw in filter_cfg.get("keywords", [])]
+        self.keywords = list(dict.fromkeys(kw.lower() for kw in filter_cfg.get("keywords", [])))
         self.match_mode = filter_cfg.get("match_mode", "any")
         self.search_fields = filter_cfg.get("search_fields", ["subject", "body", "sender"])
         self.my_email = my_email.lower()
@@ -193,5 +193,5 @@ class EmailFilter:
             return False, "未匹配任何关键字"
 
     def update_keywords(self, keywords: list[str]) -> None:
-        self.keywords = [kw.lower() for kw in keywords]
+        self.keywords = list(dict.fromkeys(kw.lower() for kw in keywords))
         logger.info("关键字已更新: %s", self.keywords)

@@ -18,11 +18,9 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 try:
-    if hasattr(sys.stdout, 'buffer'):
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    if hasattr(sys.stderr, 'buffer'):
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
-except Exception:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except (AttributeError, OSError):
     pass
 
 import yaml
@@ -256,6 +254,7 @@ def manage_keywords_interactive(email_filter: EmailFilter, config: dict,
     print("  add <关键字>    - 添加关键字")
     print("  del <关键字>    - 删除关键字")
     print("  list           - 查看当前关键字")
+    print("  save           - 保存配置并转入后台运行")
     print("  quit           - 保存配置并停止\n")
 
     while True:
@@ -263,6 +262,7 @@ def manage_keywords_interactive(email_filter: EmailFilter, config: dict,
             cmd = input().strip()
         except (EOFError, KeyboardInterrupt):
             print("\n[INFO] 输入流关闭，切换到后台等待模式...")
+            save_config(config)
             wait_forever(monitor, config)
             return
 
@@ -275,13 +275,19 @@ def manage_keywords_interactive(email_filter: EmailFilter, config: dict,
             save_config(config)
             print("[OK] 配置已保存，监控已停止。")
             return
+        elif cmd.lower() == "save":
+            save_config(config)
+            print("[OK] 配置已保存，切换到后台运行模式...")
+            print("[INFO] 关闭此终端窗口，监控将继续在后台运行。")
+            wait_forever(monitor, config)
+            return
         elif cmd.lower() == "list":
             print(f"当前关键字: {email_filter.keywords}")
         elif cmd.lower().startswith("add "):
             kw = cmd[4:].strip()
             if kw and kw.lower() not in email_filter.keywords:
                 email_filter.keywords.append(kw.lower())
-                config["filter"]["keywords"] = email_filter.keywords
+                config["filter"]["keywords"] = list(dict.fromkeys(email_filter.keywords))
                 print(f"[OK] 已添加: {kw}")
             else:
                 print("关键字为空或已存在")
@@ -294,28 +300,85 @@ def manage_keywords_interactive(email_filter: EmailFilter, config: dict,
             else:
                 print(f"不存在: {kw}")
         else:
-            print("未知命令。可用: add / del / list / quit")
+            print("未知命令。可用: add / del / list / save / quit")
 
 
 _lock_file = None
 
-def acquire_single_instance_lock():
-    """确保只有一个 main.py 实例在运行"""
-    global _lock_file
+def _kill_existing_instances():
+    """终止所有已在运行的 email-monitor 实例（PowerShell 查询 + 锁文件 PID 双重兜底）"""
+    import subprocess, json
+    my_pid = os.getpid()
+    pids_to_kill = set()
+
     lock_path = Path(__file__).parent / "monitor.lock"
     try:
-        _lock_file = open(lock_path, "w")
-        msvcrt.locking(_lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        _lock_file.write(str(os.getpid()))
-        _lock_file.flush()
-        return True
-    except (OSError, IOError):
-        return False
+        with open(lock_path, "r") as f:
+            lock_pid = f.read().strip()
+        if lock_pid.isdigit() and int(lock_pid) != my_pid:
+            pids_to_kill.add(lock_pid)
+    except (OSError, ValueError):
+        pass
+
+    ps_cmd = (
+        "Get-CimInstance Win32_Process "
+        "| Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') "
+        "-and $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*email-monitor*' } "
+        "| Select-Object ProcessId | ConvertTo-Json"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True, text=True, timeout=15
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            data = json.loads(result.stdout)
+            if isinstance(data, dict):
+                data = [data]
+            for p in data:
+                pid = p.get("ProcessId")
+                if pid and int(pid) != my_pid:
+                    pids_to_kill.add(str(pid))
+    except Exception:
+        pass
+
+    killed = 0
+    for pid in pids_to_kill:
+        try:
+            subprocess.run(f"taskkill /PID {pid} /F /T", shell=True,
+                           capture_output=True, timeout=5)
+            killed += 1
+        except Exception:
+            pass
+    return killed
+
+
+def acquire_single_instance_lock():
+    """获取单实例锁，若已有实例则自动终止后重试"""
+    global _lock_file
+    lock_path = Path(__file__).parent / "monitor.lock"
+
+    for attempt in range(2):
+        try:
+            if _lock_file:
+                _lock_file.close()
+            _lock_file = open(lock_path, "w")
+            msvcrt.locking(_lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            _lock_file.write(str(os.getpid()))
+            _lock_file.flush()
+            return True
+        except (OSError, IOError):
+            if attempt == 0:
+                killed = _kill_existing_instances()
+                print(f"[INFO] 已终止 {killed} 个旧实例，正在接管..." if killed else
+                      "[INFO] 未找到旧进程，等待锁释放...")
+                time.sleep(2)
+    return False
 
 
 def main():
     if not acquire_single_instance_lock():
-        print("[ERROR] 另一个 email-monitor 实例已在运行，退出。")
+        print("[ERROR] 无法获取锁，请手动检查残留进程。")
         sys.exit(1)
 
     config = load_config()
