@@ -1,22 +1,40 @@
-"""Windows 服务管理脚本 - 开机自启 & 进程管理"""
+"""跨平台服务管理脚本 - 开机自启 & 进程管理（Windows / Linux）"""
 import io
 import json
 import os
+import platform
+import signal
 import subprocess
 import sys
 import time
 
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
+IS_WINDOWS = platform.system() == "Windows"
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except (AttributeError, OSError):
+    pass
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-PYTHON = os.path.join(PROJECT_DIR, ".venv", "Scripts", "python.exe")
+if IS_WINDOWS:
+    PYTHON = os.path.join(PROJECT_DIR, ".venv", "Scripts", "python.exe")
+else:
+    PYTHON = os.path.join(PROJECT_DIR, ".venv", "bin", "python")
 MAIN_SCRIPT = os.path.join(PROJECT_DIR, "main.py")
 PID_FILE = os.path.join(PROJECT_DIR, "monitor.pid")
 STARTUP_NAME = "EmailMonitorFeishu"
 
 
+# ──────────── 进程查找 ────────────
+
 def _find_monitor_pids() -> list[str]:
-    """通过 PowerShell Get-CimInstance 查找所有 email-monitor 进程（含 python.exe 和 pythonw.exe）"""
+    """查找所有 email-monitor 进程"""
+    if IS_WINDOWS:
+        return _find_pids_windows()
+    return _find_pids_linux()
+
+
+def _find_pids_windows() -> list[str]:
     try:
         ps_cmd = (
             "Get-CimInstance Win32_Process "
@@ -28,7 +46,7 @@ def _find_monitor_pids() -> list[str]:
             capture_output=True, text=True, timeout=15
         )
         if result.returncode != 0 or not result.stdout.strip():
-            return _find_monitor_pids_fallback()
+            return _find_pids_fallback()
 
         data = json.loads(result.stdout)
         if isinstance(data, dict):
@@ -42,10 +60,32 @@ def _find_monitor_pids() -> list[str]:
                 pids.append(pid)
         return pids
     except Exception:
-        return _find_monitor_pids_fallback()
+        return _find_pids_fallback()
 
 
-def _find_monitor_pids_fallback() -> list[str]:
+def _find_pids_linux() -> list[str]:
+    try:
+        result = subprocess.run(
+            ["pgrep", "-f", "python.*main\\.py"],
+            capture_output=True, text=True, timeout=5
+        )
+        my_pid = str(os.getpid())
+        pids = []
+        for line in result.stdout.strip().splitlines():
+            pid = line.strip()
+            if pid and pid != my_pid:
+                try:
+                    cmdline = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="ignore")
+                    if "main.py" in cmdline and "email-monitor" in cmdline:
+                        pids.append(pid)
+                except (OSError, PermissionError):
+                    pass
+        return pids if pids else _find_pids_fallback()
+    except Exception:
+        return _find_pids_fallback()
+
+
+def _find_pids_fallback() -> list[str]:
     """回退方案：通过 PID 文件"""
     pids = []
     if os.path.exists(PID_FILE):
@@ -57,15 +97,24 @@ def _find_monitor_pids_fallback() -> list[str]:
 
 
 def _is_pid_alive(pid: str) -> bool:
-    try:
-        result = subprocess.run(
-            f'tasklist /FI "PID eq {pid}" /NH',
-            shell=True, capture_output=True, text=True, timeout=5
-        )
-        return pid in result.stdout and "python" in result.stdout.lower()
-    except Exception:
-        return False
+    if IS_WINDOWS:
+        try:
+            result = subprocess.run(
+                f'tasklist /FI "PID eq {pid}" /NH',
+                shell=True, capture_output=True, text=True, timeout=5
+            )
+            return pid in result.stdout and "python" in result.stdout.lower()
+        except Exception:
+            return False
+    else:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except (ProcessLookupError, PermissionError, ValueError):
+            return False
 
+
+# ──────────── 进程管理 ────────────
 
 def _kill_all_monitors() -> int:
     """杀掉所有 email-monitor 进程"""
@@ -80,12 +129,15 @@ def _kill_all_monitors() -> int:
     killed = 0
     for pid in pids:
         try:
-            subprocess.run(
-                f"taskkill /PID {pid} /F /T",
-                shell=True, capture_output=True, text=True, timeout=5
-            )
+            if IS_WINDOWS:
+                subprocess.run(
+                    f"taskkill /PID {pid} /F /T",
+                    shell=True, capture_output=True, text=True, timeout=5
+                )
+            else:
+                os.kill(int(pid), signal.SIGTERM)
             killed += 1
-        except Exception:
+        except (ProcessLookupError, PermissionError, Exception):
             pass
 
     if os.path.exists(PID_FILE):
@@ -93,49 +145,89 @@ def _kill_all_monitors() -> int:
     return killed
 
 
-def install():
-    """添加到 Windows 启动项（当前用户，无需管理员）"""
+# ──────────── 开机自启 ────────────
+
+def _get_startup_path_windows():
     startup_dir = os.path.join(
         os.environ["APPDATA"],
         "Microsoft", "Windows", "Start Menu", "Programs", "Startup"
     )
-    vbs_path = os.path.join(startup_dir, f"{STARTUP_NAME}.vbs")
+    return os.path.join(startup_dir, f"{STARTUP_NAME}.vbs")
 
-    vbs_content = f'''Set WshShell = CreateObject("WScript.Shell")
+
+def _get_systemd_path_linux():
+    return os.path.expanduser(f"~/.config/systemd/user/{STARTUP_NAME}.service")
+
+
+def install():
+    """配置开机自启"""
+    if IS_WINDOWS:
+        vbs_path = _get_startup_path_windows()
+        vbs_content = f'''Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "{PROJECT_DIR}"
 WshShell.Run "cmd /c """"{PYTHON}"""" """"{MAIN_SCRIPT}""""", 0, False
 '''
+        with open(vbs_path, "w", encoding="utf-8") as f:
+            f.write(vbs_content)
+        print("[OK] 开机自启已配置")
+        print(f"  启动脚本: {vbs_path}")
+    else:
+        service_dir = os.path.expanduser("~/.config/systemd/user")
+        os.makedirs(service_dir, exist_ok=True)
+        service_path = _get_systemd_path_linux()
+        service_content = f"""[Unit]
+Description=Email Monitor Feishu Notifier
+After=network-online.target
+Wants=network-online.target
 
-    with open(vbs_path, "w", encoding="utf-8") as f:
-        f.write(vbs_content)
+[Service]
+Type=simple
+WorkingDirectory={PROJECT_DIR}
+ExecStart={PYTHON} {MAIN_SCRIPT}
+Restart=on-failure
+RestartSec=10
 
-    print("[OK] 开机自启已配置")
-    print(f"  启动脚本: {vbs_path}")
+[Install]
+WantedBy=default.target
+"""
+        with open(service_path, "w") as f:
+            f.write(service_content)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+        subprocess.run(["systemctl", "--user", "enable", STARTUP_NAME], capture_output=True)
+        print("[OK] systemd 用户服务已配置")
+        print(f"  服务文件: {service_path}")
+        print(f"  管理命令: systemctl --user start/stop/status {STARTUP_NAME}")
 
 
 def uninstall():
     """移除开机自启"""
-    startup_dir = os.path.join(
-        os.environ["APPDATA"],
-        "Microsoft", "Windows", "Start Menu", "Programs", "Startup"
-    )
-    vbs_path = os.path.join(startup_dir, f"{STARTUP_NAME}.vbs")
-
-    if os.path.exists(vbs_path):
-        os.remove(vbs_path)
-        print("[OK] 开机自启已移除")
+    if IS_WINDOWS:
+        vbs_path = _get_startup_path_windows()
+        if os.path.exists(vbs_path):
+            os.remove(vbs_path)
+            print("[OK] 开机自启已移除")
+        else:
+            print("[INFO] 未配置开机自启")
     else:
-        print("[INFO] 未配置开机自启")
+        service_path = _get_systemd_path_linux()
+        if os.path.exists(service_path):
+            subprocess.run(["systemctl", "--user", "disable", STARTUP_NAME], capture_output=True)
+            subprocess.run(["systemctl", "--user", "stop", STARTUP_NAME], capture_output=True)
+            os.remove(service_path)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+            print("[OK] systemd 服务已移除")
+        else:
+            print("[INFO] 未配置开机自启")
 
 
 def status():
     """查看运行状态"""
-    startup_dir = os.path.join(
-        os.environ["APPDATA"],
-        "Microsoft", "Windows", "Start Menu", "Programs", "Startup"
-    )
-    vbs_path = os.path.join(startup_dir, f"{STARTUP_NAME}.vbs")
-    print(f"开机自启: {'已配置' if os.path.exists(vbs_path) else '未配置'}")
+    if IS_WINDOWS:
+        vbs_path = _get_startup_path_windows()
+        print(f"开机自启: {'已配置' if os.path.exists(vbs_path) else '未配置'}")
+    else:
+        service_path = _get_systemd_path_linux()
+        print(f"开机自启: {'已配置' if os.path.exists(service_path) else '未配置'}")
 
     pids = _find_monitor_pids()
     if pids:
@@ -154,14 +246,16 @@ def start():
         _kill_all_monitors()
         time.sleep(1)
 
-    proc = subprocess.Popen(
-        [PYTHON, MAIN_SCRIPT],
+    kwargs = dict(
         cwd=PROJECT_DIR,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    if IS_WINDOWS:
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+    proc = subprocess.Popen([PYTHON, MAIN_SCRIPT], **kwargs)
 
     with open(PID_FILE, "w") as f:
         f.write(str(proc.pid))

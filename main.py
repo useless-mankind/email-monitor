@@ -2,8 +2,8 @@
 
 import io
 import logging
-import msvcrt
 import os
+import platform
 import shutil
 import signal
 import sys
@@ -12,6 +12,12 @@ import time
 from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+
+IS_WINDOWS = platform.system() == "Windows"
+if IS_WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -306,8 +312,8 @@ def manage_keywords_interactive(email_filter: EmailFilter, config: dict,
 _lock_file = None
 
 def _kill_existing_instances():
-    """终止所有已在运行的 email-monitor 实例（PowerShell 查询 + 锁文件 PID 双重兜底）"""
-    import subprocess, json
+    """终止所有已在运行的 email-monitor 实例（跨平台）"""
+    import subprocess
     my_pid = os.getpid()
     pids_to_kill = set()
 
@@ -320,37 +326,63 @@ def _kill_existing_instances():
     except (OSError, ValueError):
         pass
 
-    ps_cmd = (
-        "Get-CimInstance Win32_Process "
-        "| Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') "
-        "-and $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*email-monitor*' } "
-        "| Select-Object ProcessId | ConvertTo-Json"
-    )
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True, text=True, timeout=15
+    if IS_WINDOWS:
+        import json
+        ps_cmd = (
+            "Get-CimInstance Win32_Process "
+            "| Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') "
+            "-and $_.CommandLine -like '*main.py*' -and $_.CommandLine -like '*email-monitor*' } "
+            "| Select-Object ProcessId | ConvertTo-Json"
         )
-        if result.returncode == 0 and result.stdout.strip():
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            for p in data:
-                pid = p.get("ProcessId")
-                if pid and int(pid) != my_pid:
-                    pids_to_kill.add(str(pid))
-    except Exception:
-        pass
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True, text=True, timeout=15
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                data = json.loads(result.stdout)
+                if isinstance(data, dict):
+                    data = [data]
+                for p in data:
+                    pid = p.get("ProcessId")
+                    if pid and int(pid) != my_pid:
+                        pids_to_kill.add(str(pid))
+        except Exception:
+            pass
+    else:
+        try:
+            result = subprocess.run(
+                ["pgrep", "-f", "python.*main\\.py"],
+                capture_output=True, text=True, timeout=5
+            )
+            for line in result.stdout.strip().splitlines():
+                pid = line.strip()
+                if pid.isdigit() and int(pid) != my_pid:
+                    pids_to_kill.add(pid)
+        except Exception:
+            pass
 
     killed = 0
     for pid in pids_to_kill:
         try:
-            subprocess.run(f"taskkill /PID {pid} /F /T", shell=True,
-                           capture_output=True, timeout=5)
+            if IS_WINDOWS:
+                subprocess.run(f"taskkill /PID {pid} /F /T", shell=True,
+                               capture_output=True, timeout=5)
+            else:
+                os.kill(int(pid), signal.SIGTERM)
             killed += 1
-        except Exception:
+        except (ProcessLookupError, PermissionError, Exception):
             pass
     return killed
+
+
+def _try_lock(fd):
+    """尝试获取文件锁（非阻塞），成功返回 True"""
+    if IS_WINDOWS:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return True
 
 
 def acquire_single_instance_lock():
@@ -363,7 +395,7 @@ def acquire_single_instance_lock():
             if _lock_file:
                 _lock_file.close()
             _lock_file = open(lock_path, "w")
-            msvcrt.locking(_lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+            _try_lock(_lock_file.fileno())
             _lock_file.write(str(os.getpid()))
             _lock_file.flush()
             return True

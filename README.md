@@ -18,20 +18,38 @@
 ```bash
 git clone https://github.com/useless-mankind/email-monitor.git
 cd email-monitor
+
+# Windows — 双击 setup.bat 或在终端运行：
 setup.bat
+
+# Linux / macOS：
+chmod +x setup.sh
+./setup.sh
 ```
 
-双击 `setup.bat` 即可自动完成环境创建、依赖安装和配置引导。
+脚本自动完成环境创建、依赖安装和交互式配置引导。
 
 ### 手动部署
 
+**Windows:**
+
 ```bash
-cd email-monitor
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 copy config.example.yaml config.yaml
-# 编辑 config.yaml 填入真实配置（详见下方说明）
+# 编辑 config.yaml 填入真实配置
+python main.py
+```
+
+**Linux:**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+cp config.example.yaml config.yaml
+# 编辑 config.yaml 填入真实配置
 python main.py
 ```
 
@@ -45,7 +63,7 @@ python main.py
 | `python service.py stop` | 停止所有监控进程 |
 | `python service.py restart` | 重启监控 |
 | `python service.py status` | 查看运行状态和开机自启配置 |
-| `python service.py install` | 配置 Windows 开机自启（当前用户，无需管理员） |
+| `python service.py install` | 配置开机自启（Windows: 启动目录 / Linux: systemd 用户服务） |
 | `python service.py uninstall` | 取消开机自启 |
 
 ### 交互模式命令
@@ -190,12 +208,13 @@ email-monitor/
 ├── config.yaml          # 配置文件（从 config.example.yaml 复制后编辑）
 ├── config.example.yaml  # 配置模板（占位符，无敏感信息）
 ├── setup.bat            # 一键部署脚本（Windows）
+├── setup.sh             # 一键部署脚本（Linux）
 ├── main.py              # 主程序入口
 ├── email_monitor.py     # IMAP 邮件监控模块
 ├── email_parser.py      # 邮件解析和过滤模块
 ├── translator.py        # 语言检测和 AI 翻译模块
 ├── feishu_sender.py     # 飞书消息发送模块
-├── service.py           # Windows 进程管理和开机自启
+├── service.py           # 跨平台进程管理和开机自启
 ├── requirements.txt     # Python 依赖
 ├── README.md            # 项目文档
 ├── logs/                # 日志目录（自动按日期归档）
@@ -215,6 +234,18 @@ email-monitor/
 | 网络 | 每 30s 一次 IMAP 轮询（~1KB），翻译和飞书推送按需 |
 | 磁盘 | 日志默认保留 30 天，总上限 200MB，自动清理 |
 
+## 平台支持
+
+| 功能 | Windows | Linux |
+|------|---------|-------|
+| 邮件监控 / 翻译 / 飞书推送 | ✅ | ✅ |
+| 文件锁单实例保护 | msvcrt | fcntl |
+| 后台运行 | `service.py start` | `service.py start` |
+| 开机自启 | 启动目录 VBS 脚本 | systemd 用户服务 |
+| 一键部署 | `setup.bat` | `setup.sh` |
+
+> **依赖**: Python 3.10+，网络需能访问 IMAP 邮件服务器和飞书 API。
+
 ## 常见问题
 
 **Q: 邮箱登录失败 `ERR.LOGIN.REQCODE`？**
@@ -227,3 +258,6 @@ A: 需在飞书开放平台的应用设置中启用「机器人」能力，并�
 A: 两种方式：
 1. 直接编辑 `config.yaml` 中的 `filter.keywords` 后重启
 2. 前台运行 `python main.py`，使用 `add`/`del` 命令动态管理
+
+**Q: 启动时报「另一个实例已在运行」？**
+A: 程序会自动终止旧实例并接管。若仍失败，手动运行 `python service.py stop` 清理。
