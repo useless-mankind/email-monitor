@@ -1,0 +1,30 @@
+# Sensitive config (contains passwords, API keys)
+config.yaml
+
+# Runtime data
+pending_emails.json
+monitor.pid
+monitor.lock
+
+# Logs
+logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo

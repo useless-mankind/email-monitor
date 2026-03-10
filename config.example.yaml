@@ -1,0 +1,57 @@
+# ==========================================
+# 邮件监控 & 飞书推送 配置文件
+# ==========================================
+# 复制此文件为 config.yaml 并填入真实值
+
+# IMAP 邮件服务器配置
+email:
+  host: "mail.example.com"
+  port: 993
+  username: "your_email@example.com"
+  password: "your_email_password"
+  use_ssl: true
+  folder: "INBOX"
+  check_interval: 30
+
+# 邮件过滤配置（两阶段：先排除 → 再匹配关键字）
+filter:
+  # === 阶段1：排除规则 ===
+  direct_only: true                    # 仅接收直发邮件
+  sender_blacklist:                    # 发件人黑名单
+    - "example_service"
+  subject_blacklist:                   # 主题黑名单
+    - "releasenote for"
+  max_recipients: 10                   # 收件人上限
+
+  # === 阶段2：关键字匹配 ===
+  keywords:                            # 关键字（通过阶段1后才检查）
+    - "YourName"
+  match_mode: "any"                    # any=匹配任一, all=匹配全部
+  search_fields:                       # 搜索范围
+    - subject
+    - body
+  body_scan_lines: 10                  # 正文扫描行数（0=扫描全文，建议10-20行覆盖问候语）
+
+# 飞书应用配置
+feishu:
+  app_id: "your_feishu_app_id"
+  app_secret: "your_feishu_app_secret"
+  receive_id: "receiver@example.com"
+  receive_id_type: "email"
+
+# DeepSeek AI 翻译配置
+translation:
+  enabled: true
+  api_key: "your_deepseek_api_key"
+  api_base: "https://api.deepseek.com/v1"
+  model: "deepseek-chat"
+  target_language: "zh-CN"
+
+# 日志配置（日志自动按日期存放到 logs/YYYY-MM-DD/ 目录）
+logging:
+  level: "INFO"
+  file: "email_monitor.log"
+  max_size_mb: 10                  # 单个日志文件最大 MB
+  backup_count: 3                  # 每天目录内保留的轮转文件数
+  max_days: 30                     # 保留最近 N 天的日志
+  max_total_mb: 200                # 日志总大小上限 MB，超出自动清理最旧
