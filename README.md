@@ -13,27 +13,26 @@
 
 ## 快速开始
 
-### 1. 安装依赖
+### 一键部署
+
+```bash
+git clone https://github.com/useless-mankind/email-monitor.git
+cd email-monitor
+setup.bat
+```
+
+双击 `setup.bat` 即可自动完成环境创建、依赖安装和配置引导。
+
+### 手动部署
 
 ```bash
 cd email-monitor
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
-
-### 2. 编辑配置文件
-
-复制并编辑 `config.yaml`（详见下方配置说明）。
-
-### 3. 启动监控
-
-```bash
-# 交互模式（前台运行，可管理关键字）
+copy config.example.yaml config.yaml
+# 编辑 config.yaml 填入真实配置（详见下方说明）
 python main.py
-
-# 后台模式
-python service.py start
 ```
 
 ## 项目控制
@@ -57,8 +56,11 @@ python service.py start
 add <关键字>   添加监控关键字
 del <关键字>   删除监控关键字
 list           查看当前关键字列表
+save           保存配置并转入后台运行（关闭终端后监控继续）
 quit           保存配置并退出
 ```
+
+> 启动时若检测到已有实例运行，会自动终止旧实例并接管，无需手动停止。
 
 ## 配置文件说明
 
@@ -185,7 +187,9 @@ logs/
 
 ```
 email-monitor/
-├── config.yaml          # 配置文件（需手动编辑）
+├── config.yaml          # 配置文件（从 config.example.yaml 复制后编辑）
+├── config.example.yaml  # 配置模板（占位符，无敏感信息）
+├── setup.bat            # 一键部署脚本（Windows）
 ├── main.py              # 主程序入口
 ├── email_monitor.py     # IMAP 邮件监控模块
 ├── email_parser.py      # 邮件解析和过滤模块

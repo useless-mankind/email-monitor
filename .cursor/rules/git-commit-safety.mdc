@@ -1,0 +1,22 @@
+---
+description: Git 提交前必须检查隐私信息，push 前让用户 review
+alwaysApply: true
+---
+
+# Git 提交安全规范
+
+## 提交前隐私检查
+
+每次 `git commit` 前，必须扫描所有待提交文件，检查是否包含：
+- 密码、密钥、Token（如 `password`, `secret`, `api_key`, `token`）
+- 邮箱账号密码
+- 内网地址、IP、端口等敏感基础设施信息
+
+若发现敏感内容：
+1. 将该文件加入 `.gitignore`
+2. 若文件需要提交，先脱敏（替换为占位符）再提交
+3. 告知用户具体发现了什么，由用户确认处理方式
+
+## Push 前 Review
+
+执行 `git push` 前，必须向用户展示本次推送的提交摘要（`git log origin/HEAD..HEAD --oneline`），让用户确认后再推送。
